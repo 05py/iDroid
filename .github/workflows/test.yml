@@ -77,11 +77,11 @@ jobs:
         run: |
           mkdir -p build/host/java-classes
           javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
-            app/src/dev/idroid/panel/TorchLinkState.java tests/host/TorchLinkTest.java
-          java -cp build/host/java-classes dev.idroid.panel.TorchLinkTest
+            app/src/com/myidroid/app/TorchLinkState.java tests/host/TorchLinkTest.java
+          java -cp build/host/java-classes com.myidroid.app.TorchLinkTest
           javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
-            app/src/dev/idroid/panel/InstallJobs.java tests/host/InstallJobsTest.java
-          java -cp build/host/java-classes dev.idroid.panel.InstallJobsTest
+            app/src/com/myidroid/app/InstallJobs.java tests/host/InstallJobsTest.java
+          java -cp build/host/java-classes com.myidroid.app.InstallJobsTest
       # The base's ikernel, for the comparison of the two (the guest job). A pull request is
       # checked out merged into its target branch, whose commit is the merge's first parent.
       - name: ikernel of the base
