@@ -18,6 +18,21 @@ scripts/boot.sh [options]   # boot iOS as adb's shell user, outside the app (boo
 scripts/sym.sh 0x18053efd8  # resolve a guest address in the firmware's shared cache
 ```
 
+Before preparing a fresh download, `fwverify` checks that every member is whole
+(size and AEA1 header), so a truncated download fails in a second instead of
+minutes into `fwprep install`:
+
+```sh
+cd tools/fwverify && go run . [-device Watch7,1] path/to/firmware
+# one line per member: ok | missing | short | long | bad-magic | unreadable
+# exit 0 if all ok, 1 otherwise; a missing member's .part reports its progress
+```
+
+It only stats files and reads four bytes: no keys, no decryption, no Apple
+software. It checks what the downloader wrote (`Device.java`'s sizes), not the
+whole image's contents — the IPSW's CRC check during the download remains the
+authoritative integrity test.
+
 ## Device targets (`IDROID_TARGET`)
 
 Two locations on a device can hold the firmware, selected via `IDROID_TARGET`
