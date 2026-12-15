@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "battery.h"
+#include "bluetooth.h"
 #include "log.h"
 #include "shm.h"
 #include "torch.h"
@@ -1155,6 +1156,194 @@ void torch_after_fork(bool child) {
     g_torch_client = g_torch_listener = g_torch_wake = g_torch_owner_pidfd = -1;
   }
   g_torch_fds_lock.unlock();
+}
+
+// ---- the Bluetooth bridge ----
+
+constexpr uint32_t kBluetoothReportMagic = bluetooth::kReportMagic;   // 'IDBL'
+constexpr uint32_t kBluetoothRequestMagic = bluetooth::kRequestMagic;  // 'IDBR'
+std::mutex g_bluetooth_fds_lock;
+int g_bluetooth_listener = -1;
+int g_bluetooth_wake = -1;
+int g_bluetooth_client = -1;  // mirrored from the session under g_bluetooth_fds_lock, for fork
+std::atomic<bool> g_bluetooth_stop{false};
+uint32_t g_bluetooth_watch_start_gen = 0;
+
+// Wakes bluetooth_main whenever a guest process files a request in kernel/bluetooth.h.
+void* bluetooth_cmd_watch(void* arg) {
+  const int wake = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  auto* gen = bluetooth::cmd_generation();
+  uint32_t seen = g_bluetooth_watch_start_gen;
+  if (bluetooth::desired(nullptr, nullptr, nullptr)) {
+    const uint64_t one = 1;
+    if (write(wake, &one, sizeof one) < 0 && errno == EBADF) return nullptr;
+  }
+  while (!g_bluetooth_stop.load(std::memory_order_acquire)) {
+    if (!gen) break;
+    const uint32_t now = gen->load(std::memory_order_acquire);
+    if (now != seen) {
+      seen = now;
+      const uint64_t one = 1;
+      ssize_t w = write(wake, &one, sizeof one);
+      if (w < 0 && errno == EBADF) break;
+      continue;
+    }
+    shm::wait(gen, seen, -1);
+  }
+  return nullptr;
+}
+
+void BluetoothSession::drop_client() {
+  if (client >= 0) {
+    close(client);
+    client = -1;
+    std::lock_guard<std::mutex> hold(g_bluetooth_fds_lock);
+    g_bluetooth_client = -1;
+  }
+  have = 0;
+  bluetooth::report_disconnect();
+}
+
+void BluetoothSession::send_desired() {
+  uint32_t op = 0, gen = 0;
+  uint8_t addr[6] = {};
+  if (client < 0 || !bluetooth::desired(&op, addr, &gen)) return;
+  if (sent_cmd_gen != 0 && gen <= sent_cmd_gen) return;  // already delivered
+  bluetooth::Request rec;
+  rec.magic = kBluetoothRequestMagic;
+  rec.op = op;
+  memcpy(rec.address, addr, sizeof rec.address);
+  rec.reserved = 0;
+  ssize_t n = send(client, &rec, sizeof rec, MSG_NOSIGNAL);
+  if (n == static_cast<ssize_t>(sizeof rec)) sent_cmd_gen = gen;
+}
+
+bool BluetoothSession::handle_poll(short ls_revents, short wake_revents, short client_revents) {
+  if (ls_revents & POLLIN) {
+    if (client >= 0) drop_client();
+    int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+    if (fd >= 0) {
+      ucred peer{};
+      socklen_t len = sizeof peer;
+      if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == uid) {
+        client = fd;
+        {
+          std::lock_guard<std::mutex> hold(g_bluetooth_fds_lock);
+          g_bluetooth_client = fd;
+        }
+        have = 0;
+        sent_cmd_gen = 0;
+        send_desired();
+      } else {
+        close(fd);
+      }
+    }
+  }
+  if (wake_revents & POLLIN) {
+    uint64_t v;
+    while (read(wake, &v, sizeof v) == sizeof v) {}
+    send_desired();
+  }
+  if (client >= 0 && (client_revents & (POLLIN | POLLHUP | POLLERR))) {
+    const size_t want = sizeof rec;
+    ssize_t n = recv(client, rec + have, want - have, 0);
+    if (n > 0) {
+      have += static_cast<size_t>(n);
+      if (have == want) {
+        have = 0;
+        uint32_t magic;
+        memcpy(&magic, rec, sizeof magic);
+        if (magic == kBluetoothReportMagic) {
+          bluetooth::Report report;
+          memcpy(&report, rec + sizeof magic, sizeof report);
+          bluetooth::report(report);
+        }
+      }
+    } else {
+      drop_client();  // EOF or error: clear stale devices, keep the bridge-enabled bit
+    }
+  }
+  return true;
+}
+
+void BluetoothSession::shutdown() {
+  g_bluetooth_stop.store(true, std::memory_order_release);
+  bluetooth::wake_cmd_watchers();
+  drop_client();
+}
+
+void* bluetooth_main(void*) {
+  BluetoothSession s;
+  s.ls = g_bluetooth_listener;
+  s.wake = g_bluetooth_wake;
+  s.uid = static_cast<uint32_t>(getuid());
+
+  const uint32_t start_gen = bluetooth::cmd_generation()
+                                 ? bluetooth::cmd_generation()->load(std::memory_order_acquire) : 0;
+  pthread_t watcher;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  if (create_host_thread(&watcher, &attr, bluetooth_cmd_watch,
+                         reinterpret_cast<void*>(static_cast<intptr_t>(s.wake))) != 0) {
+    logf("ikernel: bluetooth link: cannot start request watcher");
+  }
+  pthread_attr_destroy(&attr);
+
+  while (true) {
+    pollfd fds[3] = {{s.ls, POLLIN, 0}, {s.wake, POLLIN, 0}, {s.client, POLLIN, 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    s.handle_poll(fds[0].revents, fds[1].revents, fds[2].revents);
+    if (g_bluetooth_stop.load(std::memory_order_acquire)) break;
+  }
+  s.shutdown();
+  return nullptr;
+}
+
+bool serve_bluetooth(const char* path) {
+  int fd = listen_unix(path, "bluetooth");
+  if (fd < 0) return false;
+  int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (wake < 0) {
+    logf("ikernel: bluetooth link: cannot create eventfd: errno %d", errno);
+    close(fd);
+    unlink(path);
+    return false;
+  }
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  g_bluetooth_listener = fd;
+  g_bluetooth_wake = wake;
+  g_bluetooth_stop.store(false, std::memory_order_release);
+  bluetooth::enable();
+  int err = create_host_thread(&t, &attr, bluetooth_main, nullptr);
+  pthread_attr_destroy(&attr);
+  if (err != 0) {
+    logf("ikernel: bluetooth link: cannot start listener: errno %d", err);
+    close(fd);
+    close(wake);
+    g_bluetooth_listener = g_bluetooth_wake = -1;
+    unlink(path);
+    return false;
+  }
+  return true;
+}
+
+void bluetooth_before_fork() { g_bluetooth_fds_lock.lock(); }
+
+void bluetooth_after_fork(bool child) {
+  if (child) {
+    if (g_bluetooth_client >= 0) close(g_bluetooth_client);
+    if (g_bluetooth_listener >= 0) close(g_bluetooth_listener);
+    if (g_bluetooth_wake >= 0) close(g_bluetooth_wake);
+    g_bluetooth_client = g_bluetooth_listener = g_bluetooth_wake = -1;
+  }
+  g_bluetooth_fds_lock.unlock();
 }
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }

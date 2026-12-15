@@ -3,6 +3,7 @@
 #include "proc.h"
 
 #include "battery.h"
+#include "bluetooth.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "identity.h"
@@ -55,8 +56,12 @@ pid_t fork_guest() {
   hostlink::volume_before_fork();
   torch::before_fork();
   hostlink::torch_before_fork();
+  bluetooth::before_fork();
+  hostlink::bluetooth_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
+  hostlink::bluetooth_after_fork(child == 0);
+  bluetooth::after_fork(child == 0);
   hostlink::torch_after_fork(child == 0);
   torch::after_fork(child == 0);
   hostlink::volume_after_fork(child == 0);

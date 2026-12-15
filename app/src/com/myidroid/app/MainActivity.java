@@ -77,6 +77,11 @@ public final class MainActivity extends Activity {
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
+        BluetoothLink.start(this);  // the phone's Bluetooth devices, for the iOS running here
+        if (android.os.Build.VERSION.SDK_INT >= 31 &&
+            !BluetoothLink.permissionsGranted(this)) {
+            requestPermissions(BluetoothLink.requiredPermissions(), 77);
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
@@ -538,6 +543,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == CameraLink.REQUEST && camera != null)
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        if (request == 77 && BluetoothLink.permissionsGranted(this)) {
+            // The bridge published an "off, no devices" snapshot before the grant; set up
+            // the real receivers now so the guest sees the adapter and its devices.
+            BluetoothLink.granted(this);
+        }
     }
 
     /**

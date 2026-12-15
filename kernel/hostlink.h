@@ -72,6 +72,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "bluetooth.h"
+
 namespace idroid::hostlink {
 
 inline constexpr int kDefaultPort = 27042;
@@ -108,6 +110,36 @@ void battery_after_fork(bool child);
 bool serve_torch(const char* path);
 void torch_before_fork();
 void torch_after_fork(bool child);
+
+// A third Unix socket in the app's private directory (--bluetooth-socket), served from
+// the first process. Android owns the Bluetooth radio and there is no HCI chip in the
+// guest (kernel/bluetooth.h), so its adapter state and device list are the device's.
+// Client (Android's BluetoothLink) to server, one record per change: u32 'IDBL', then
+// bluetooth::Report (fixed size, little-endian): flags (powered, discovering, more),
+// the device count and up to kMaxDevices devices (BD_ADDR, UTF-8 name, class, type,
+// bonded/connected flags, RSSI). Server to client, one record per guest request:
+// u32 'IDBR', then bluetooth::Request: an op (connect/disconnect/pair/unpair) and the
+// device's BD_ADDR. Android performs the op with the public BluetoothDevice API and
+// reports the resulting state back. SO_PEERCRED is checked as on the other links.
+bool serve_bluetooth(const char* path);
+void bluetooth_before_fork();
+void bluetooth_after_fork(bool child);
+
+// Internal poll-loop state for the Bluetooth link (exposed for host unit testing).
+struct BluetoothSession {
+  int ls = -1;
+  int wake = -1;
+  uint32_t uid = 0;
+  int client = -1;
+  uint8_t rec[4 + sizeof(bluetooth::Report)] = {};
+  size_t have = 0;
+  uint32_t sent_cmd_gen = 0;
+
+  void drop_client();
+  void send_desired();
+  bool handle_poll(short ls_revents, short wake_revents, short client_revents);
+  void shutdown();
+};
 
 // Internal poll-loop state for the torch link (exposed for host unit testing).
 struct TorchSession {
