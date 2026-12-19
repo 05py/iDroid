@@ -52,6 +52,15 @@ Still open in v0.5 and on `main`:
   swipes down from the top: #87. For the Home Screen, v0.5 takes a Back gesture from the right
   edge of the screen, or the Back button. A swipe an iOS app takes from the right edge itself
   (Safari's forward) does not reach it for that.
+- **Measure and other ARKit visual-inertial apps are a work in progress.** The camera bridge
+  (`guest/camera`, Android `CameraLink`) supplies ordinary front/rear NV12 streams and the
+  motion HID services feed CoreMotion, but there is no TrueDepth or LiDAR depth device, so
+  apps that require a depth camera cannot work. Apps that track with the ordinary camera plus
+  IMU (as Measure does on an iPhone SE) need camera frames and motion samples on one timeline:
+  camera frames are stamped on the host's `CLOCK_MONOTONIC` (as the motion link is) and the
+  guest maps both onto the mach axis (`guest/camera/camera_time.h`). If Measure still reports
+  "move your phone" or will not place endpoints, send logs with the app open. `com.apple.carkitd`
+  is a CarPlay daemon, not ARKit, and is unrelated to this.
 
 ## How long it takes
 

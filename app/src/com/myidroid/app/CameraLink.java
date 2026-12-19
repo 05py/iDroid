@@ -367,7 +367,14 @@ final class CameraLink implements Closeable {
                 try (Image image = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage()) {
                     // Always drain preview buffers, even while the guest is busy consuming the last frame.
                     if (image == null || sending) return;
-                    header.putLong(1, image.getTimestamp());
+                    // Image timestamps are on elapsedRealtime's clock. Put frames on the same
+                    // CLOCK_MONOTONIC axis as the motion sensors (MotionSensors.onSensorChanged),
+                    // so the guest can fuse camera and IMU samples on one timeline for ARKit's
+                    // visual-inertial tracking. Convert at acquisition, not when the sender
+                    // thread runs, to keep the offset out of the queueing delay.
+                    long monotonic = image.getTimestamp()
+                            - (android.os.SystemClock.elapsedRealtimeNanos() - System.nanoTime());
+                    header.putLong(1, monotonic);
                     Image.Plane[] planes = image.getPlanes();
                     copyPlane(planes[0], frame, payload, width, height, 1, row, rotation);
                     copyPlane(planes[1], frame, payload + width * height, width / 2, height / 2, 2, row, rotation);

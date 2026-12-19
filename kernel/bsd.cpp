@@ -149,6 +149,13 @@ int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out) {
   return path::resolve(gpth, follow, host_out, nullptr, base);
 }
 
+// The guest's camera device is a Unix socket to the app's CameraLink. After one byte of
+// stream mode, the app sends frames: u8 tag (0 preview, 1 still), u64 timestamp, then
+// width * height * 3 / 2 bytes of NV12 (sizes announced first as two u32 pairs). The u64
+// stamp is on CLOCK_MONOTONIC -- the same axis the panel link's motion samples use before
+// mach_time_of -- so the guest maps frames and CoreMotion samples onto one mach timeline for
+// ARKit's visual-inertial tracking (guest/camera/camera_time.h). The fd is handed straight
+// to the guest; there is no per-frame proxying here and no clock conversion needed.
 Sys open_camera(int flags, uint8_t stream) {
   if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
     return Sys::fail(d::EACCES_);

@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach_time.h>
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
@@ -16,6 +17,8 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "camera_time.h"
 
 #define TORCH_DEVICE "/dev/idroid-torch"
 #define TORCH_REQUEST_MAGIC 0x52544449u /* 'IDTR' */
@@ -525,8 +528,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, b
     size_t capacity = MAX((size_t)sizes[0].width * sizes[0].height,
                           (size_t)sizes[1].width * sizes[1].height);
     buf = malloc(8 + capacity * 3 / 2);
-    int64_t first = 0;
-    CMTime base = kCMTimeInvalid;
+    uint64_t mach_floor = 0;
     while (buf) {
       uint8_t tag = 0;
       if (!read_all(fd, &tag, 1) || tag > 1) break;
@@ -552,11 +554,12 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, b
           }
           int64_t ts;
           memcpy(&ts, buf, sizeof(ts));
-          if (!first) {
-            first = ts;
-            base = CMClockGetTime(CMClockGetHostTimeClock());
-          }
-          CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
+          // The frame stamp is the host's CLOCK_MONOTONIC in nanoseconds. Sample the two
+          // clocks together and map it to the mach axis that CMClockGetHostTimeClock reports,
+          // so its PTS is comparable with the CoreMotion samples ARKit fuses against.
+          uint64_t mach = idroid_camera_to_mach((uint64_t)ts, torch_now_ns(),
+                                                mach_absolute_time(), &mach_floor);
+          CMTime pts = CMTimeMake((int64_t)mach, IDROID_CAMERA_MACH_FREQUENCY);
           CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey,
                                 kCVImageBufferYCbCrMatrix_ITU_R_601_4,
                                 kCVAttachmentMode_ShouldPropagate);
